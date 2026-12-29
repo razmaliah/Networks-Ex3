@@ -46,7 +46,7 @@ Every header has these two fields:
 | `ACK` (`phase: "data"`) | server → client | Cumulative acknowledgement |
 | `FIN` | client → server | The whole file was acknowledged |
 | `FIN/ACK` | server → client | Result of comparing the received file with the original |
-| `RST` | server → client | The request is refused |
+| `RST` | both | The server refuses, or the client stops in the middle |
 
 ### Fields of each type
 
@@ -94,7 +94,8 @@ Every header has these two fields:
 **`FIN/ACK`:** `ok` (bool), `bytes` and `sha256` as computed from the **received** file.
 `ok` is true only if both match the `FIN`.
 
-**`RST`:** `reason` (string), for example `"busy"` when another transfer is in progress.
+**`RST`:** `reason` (string). The server sends it when another transfer is in progress, or for a connection it does not know
+(for example, it was restarted). The client sends it when it stops in the middle, so the server is free at once.
 
 A datagram that is not valid according to this section is ignored and written to the log.
 
@@ -153,6 +154,9 @@ The window moves only when an ACK arrives.
 1. The next expected message: it is written, any stored messages that now follow it are written too, and `ack` moves past all of them.
 2. A later message: stored, and `ack` stays. Example: 0 arrives, then 2 → `ack=0`. When 1 arrives → `ack=2`.
 3. A message that was already received: ignored, but still acknowledged, because the previous ACK may have been lost.
+
+The one exception is a message above the maximum of its own size version. The client knew the limit, so the message is
+ignored without an ACK and logged.
 
 **Client, on an ACK:**
 
@@ -257,7 +261,8 @@ seed:1
 
 | Key | Used by | Values | Default |
 |-----|---------|--------|---------|
-| `message` | client | Path of the file to send | required |
+| `message` | client | Path of the file to send, relative to the input file | required |
+| `text` | client | The text itself, instead of `message`; our addition | none |
 | `maximum_msg_size` | server | 1 to 60000 bytes | 400 |
 | `window_size` | client | Messages, at least 1 | 4 |
 | `timeout` | both | Seconds, above 0, fractions allowed | 5 |
@@ -268,7 +273,8 @@ seed:1
 | `seed` | client | Integer | 1 |
 | `drop` | client | Message numbers whose first attempt is always dropped, e.g. `3,7`. For a controlled loss scenario; our addition. | none |
 
-An invalid value or an unknown key stops the program with a message that names it.
+An invalid value or an unknown key stops the program with a message that names it. So does a `timeout` that is not longer than
+the simulated delay, since every message would then be retransmitted before its ACK can arrive.
 
 ## 9. Log
 
@@ -283,13 +289,14 @@ and `event`:
 | `QUEUED` | client | `seq`, `attempt`, `size_ver`, `len`; the message entered the simulated network |
 | `SENT` | client | same; `sendto()` was called, matches a frame in the PCAP |
 | `DROPPED` | client | same; never sent |
+| `CANCELLED` | client | same; was still waiting in the queue when the size changed, never sent |
 | `ACK` | client | `ack`, `for`, `status`, `rtt_ms` if measured |
-| `TIMEOUT` | client | `seq` whose timer expired |
+| `TIMEOUT` | client | `seq` whose timer expired; for a control message, `waiting_for` and `attempt` |
 | `FAST_RETRANSMIT` | client | `seq`, `ack` |
 | `WINDOW` | client | `old`, `new`, `cause`, `seq` or `ack`; for Compound also `cwnd`, `dwnd`, `rtt_ms`, `base_rtt_ms` |
 | `SIZE` | both | `old`, `new`, `size_ver` |
-| `RECEIVED` | server | `seq`, `attempt`, `size_ver`, `len`, `status` |
-| `STATE` | both | `state`: handshake, transfer, finished, failed |
+| `RECEIVED` | server | `seq`, `attempt`, `size_ver`, `len`, `status`, `ack` |
+| `STATE` | both | `state`: handshake, transfer, finished, failed. The client's `transfer` record also holds the settings of the run |
 | `IGNORED` | both | `reason` |
 
 A `SENT` record and a PCAP frame are matched by `conn`, `size_ver`, `seq` and `attempt`, not only by time.
