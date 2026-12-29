@@ -1,0 +1,10 @@
+# Example input file. The client and the server can both read it; each uses its own keys (protocol.md, section 8).
+message:"./input.txt"
+maximum_msg_size:400
+window_size:4
+timeout:5
+dynamic message size:False
+cc:cubic
+loss_prob:0.02
+delay_ms:50
+seed:1

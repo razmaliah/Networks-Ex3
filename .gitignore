@@ -10,3 +10,6 @@ node_modules/
 *.zip
 # the assignment itself, not ours to publish
 מטלה*.pdf
+# created by every run
+logs/
+received/
