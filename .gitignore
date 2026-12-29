@@ -1,0 +1,12 @@
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+.idea/
+~$*
+node_modules/
+.venv/
+.claude/
+*.zip
+# the assignment itself, not ours to publish
+מטלה*.pdf
