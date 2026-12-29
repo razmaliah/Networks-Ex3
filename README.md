@@ -1,7 +1,8 @@
 # EX3 - Reliable Transport over UDP
 
 A client and a server that transfer a file reliably over UDP, with our own version of the ideas behind TCP:
-three-way handshake, segmentation, sliding window, cumulative ACKs, a timer and retransmission.
+three-way handshake, segmentation, sliding window, cumulative ACKs, a timer, retransmission and
+congestion control (CUBIC or Compound).
 The protocol is described in [protocol.md](protocol.md).
 
 ```
@@ -45,6 +46,19 @@ python client.py --config input_example.txt --loss-prob 0 --drop 3              
 python client.py --config input_example.txt --loss-prob 0 --drop 3 --window-size 2    # found by the timer
 ```
 
+### Choosing the congestion control
+
+`--cc cubic` or `--cc compound` (or `cc:` in the input file). With the same `--loss-prob`, `--delay-ms` and `--seed`, both algorithms
+lose the same messages. To see the congestion window at work, `--window-size` has to be large and the file at least a few hundred KB;
+with the default window of 4, the window of the user is the one that limits the client.
+
+```bash
+python client.py --message big_file.bin --window-size 64 --timeout 1 --loss-prob 0.01 --seed 1 --cc cubic
+python client.py --message big_file.bin --window-size 64 --timeout 1 --loss-prob 0.01 --seed 1 --cc compound
+```
+
+Every change of the window is written to the log of the client, with its cause.
+
 ### Options
 
 | Program | Options (defaults in parentheses) |
@@ -53,14 +67,13 @@ python client.py --config input_example.txt --loss-prob 0 --drop 3 --window-size
 | `server.py` | `--maximum-msg-size` (400), `--dynamic-message-size` (False), `--output` (received/output.txt) |
 | `client.py` | `--message` or `--text`, `--window-size` (4), `--cc` (cubic), `--loss-prob` (0.02), `--delay-ms` (50), `--seed` (1), `--drop` |
 
-Congestion control (`cc`) is read and checked, but not implemented yet.
-
 ## Files
 
 | File | What it is |
 |------|------------|
 | `client.py` | The client: handshake, size request, transfer, end |
 | `sender.py` | The rules of the sending side: window, timer, retransmission |
+| `congestion.py` | Congestion control: CUBIC and Compound |
 | `network_sim.py` | The simulated loss and delay |
 | `server.py` | The server: connections, answers, timers |
 | `receiver.py` | The rules of the receiving side: order, ACKs, dynamic size |
@@ -68,7 +81,7 @@ Congestion control (`cc`) is read and checked, but not implemented yet.
 | `config.py` | Input file, command line and interactive input |
 | `event_log.py` | The log of each run |
 | `input_example.txt`, `input.txt` | Example input file, and the file it sends |
-| `tests/` | Rules, input, message format, and whole transfers over real sockets |
+| `tests/` | Rules, congestion control, input, message format, and whole transfers over real sockets |
 
 ## Tests
 

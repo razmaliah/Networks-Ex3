@@ -198,7 +198,7 @@ This is not a loss: the congestion window does not shrink, and the messages are 
 100%, 50%, 75% of `maximum_msg_size` (at least 1 byte), and then starts over. The configured maximum is never
 exceeded. A fixed order makes the runs repeatable.
 
-## 6. Timer and retransmission
+## 6. Timer, retransmission and congestion control
 
 The client has **one timer**, for the oldest message that was not acknowledged.
 
@@ -223,7 +223,70 @@ message, which is retransmitted at once.
 **RTT** is measured from the moment a message is handed to the simulated network (section 7) until its ACK arrives,
 for messages with `attempt` 1 only. After a retransmission it is impossible to know which copy was acknowledged.
 
-The formulas of CUBIC and Compound will be documented here together with their implementation.
+### Congestion control
+
+The user chooses `cubic` or `compound` (`cc`). Both decide the **congestion window**: how many messages may be sent and not
+yet acknowledged. It is measured in messages, may be a fraction, and is rounded down when it is used (section 4).
+
+Common to both:
+
+* **Start:** the window is 2 and `ssthresh` is 64. A high `ssthresh` lets slow start end because of a loss and not because of an arbitrary number.
+* **Slow start** (`cwnd < ssthresh`): +1 for every ACK that moves the window. Two messages leave for each one that arrived, so the window doubles every RTT.
+* **Limit:** the window does not grow above `min(window_size, rwnd)`. A window that the client cannot use would say nothing about the network.
+* **During recovery** from a loss the window does not grow, until everything that was sent before the loss was detected is acknowledged.
+* A second timeout in a row, with a window that is already 1, changes neither the window nor `ssthresh` and `Wmax`. Otherwise the size that
+  the network did carry before the congestion would be forgotten. The time `t` of CUBIC does start again.
+* `ssthresh` is never below 2.
+
+#### CUBIC
+
+Above `ssthresh` the window depends on the **time** since the last congestion event, and not on the number of ACKs:
+
+```
+W(t) = C * (t - K)^3 + Wmax        K = cbrt(Wmax * (1 - BETA) / C)        C = 0.4, BETA = 0.7
+```
+
+`Wmax` is the window before the last congestion event, `t` is the time since it in seconds, and `K` is when the window is expected to
+be back at `Wmax`. At `t=0` the formula gives exactly `0.7 * Wmax`.
+
+| Event | Action |
+|-------|--------|
+| ACK, `cwnd` ≥ `ssthresh` | `cwnd = W(t)`, never lower than it already is |
+| Three duplicate ACKs | `Wmax = cwnd`, `cwnd = 0.7 * cwnd`, `ssthresh = cwnd` |
+| Timeout | `Wmax = cwnd`, `ssthresh = 0.7 * cwnd`, `cwnd = 1` |
+
+If slow start reaches `ssthresh` without any loss, there is no `Wmax` yet. The current window is used, with `K = 0`.
+
+Example: a loss with a window of 40 → 28. `K = cbrt(40 * 0.3 / 0.4) = 3.1` seconds. After 1 second the window is 36.3, after 2 seconds 39.5,
+after 3.1 seconds 40, and after 5 seconds 42.7: fast, then almost flat around the size where the loss happened, then fast again.
+
+#### Compound
+
+The window is a sum: `wnd = min(cwnd + dwnd, rwnd)`.
+
+* `cwnd` reacts to **losses**, like the classic TCP.
+* `dwnd` reacts to **delay**. Once every RTT, the client estimates how many of its messages are waiting in queues:
+
+```
+Expected = wnd / BaseRTT        Actual = wnd / RTT        diff = (Expected - Actual) * BaseRTT
+```
+
+`BaseRTT` is the lowest RTT measured so far, and `RTT` is that of the last measured message.
+
+| Event | Action |
+|-------|--------|
+| ACK, `cwnd` ≥ `ssthresh` | `cwnd += 1 / wnd`, which is about +1 every RTT |
+| Once every RTT, `diff < 5` | `dwnd += 0.5 * wnd^0.75 - 1` (at least 0): the network looks free |
+| Once every RTT, `diff ≥ 5` | `dwnd -= diff` (at least 0): messages are waiting, slow down **before** a loss |
+| Three duplicate ACKs | `cwnd` and `dwnd` are halved, `ssthresh = cwnd` |
+| Timeout | `ssthresh = wnd / 2`, `cwnd = 1`, `dwnd = 0` |
+
+`dwnd` stays 0 during the first slow start, which is fast enough by itself. The 1 is subtracted because `cwnd` already adds it.
+
+The form of the growth, `ALPHA * wnd^0.75 - 1`, is that of the original Compound TCP. The constants are ours. The original ones (`ALPHA = 1/8`, a threshold of
+30 messages) are meant for windows of hundreds and thousands: with 1/8, `dwnd` does not grow at all below a window of 16, and our window is at most 64.
+
+Example: `wnd = 20`, `BaseRTT = 40` ms, `RTT = 50` ms → `diff = (0.5 - 0.4) * 40 = 4` messages in queues.
 
 ## 7. Simulated network
 
@@ -293,10 +356,23 @@ and `event`:
 | `ACK` | client | `ack`, `for`, `status`, `rtt_ms` if measured |
 | `TIMEOUT` | client | `seq` whose timer expired; for a control message, `waiting_for` and `attempt` |
 | `FAST_RETRANSMIT` | client | `seq`, `ack` |
-| `WINDOW` | client | `old`, `new`, `cause`, `seq` or `ack`; for Compound also `cwnd`, `dwnd`, `rtt_ms`, `base_rtt_ms` |
+| `WINDOW` | client | `old`, `new`, `cause`, the `seq` or `ack` that caused it, `ssthresh`; for CUBIC also `wmax`; for Compound also `cwnd`, `dwnd`, `rtt_ms`, `base_rtt_ms`, `diff` |
 | `SIZE` | both | `old`, `new`, `size_ver` |
 | `RECEIVED` | server | `seq`, `attempt`, `size_ver`, `len`, `status`, `ack` |
 | `STATE` | both | `state`: handshake, transfer, finished, failed. The client's `transfer` record also holds the settings of the run |
 | `IGNORED` | both | `reason` |
+
+Every change of the congestion window has a `WINDOW` record. Its `old` is always the `new` of the previous one, so the records are enough to draw the
+window over time. The values of `cause`:
+
+| `cause` | Algorithm | Meaning |
+|---------|-----------|---------|
+| `start` | both | The initial window |
+| `slow_start` | both | An ACK below `ssthresh` |
+| `cubic` | CUBIC | Growth by `W(t)` |
+| `additive_increase` | Compound | Growth of `cwnd` |
+| `delay_low`, `delay_high` | Compound | Growth or reduction of `dwnd` because of the RTT |
+| `loss` | both | Three duplicate ACKs |
+| `timeout` | both | The timer expired |
 
 A `SENT` record and a PCAP frame are matched by `conn`, `size_ver`, `seq` and `attempt`, not only by time.

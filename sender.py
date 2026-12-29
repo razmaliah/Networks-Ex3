@@ -10,6 +10,7 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
+from congestion import CongestionControl, WindowChange
 from event_log import EventLog
 from messages import DATA, STATUS_GAP, STATUS_NEW, Message, encode
 from network_sim import SimulatedNetwork, Transmission
@@ -44,14 +45,15 @@ class Statistics:
 
 class Sender:
     def __init__(self, conn: int, payload: bytes, max_msg_size: int, window_size: int, rwnd: int, timeout: float,
-                 network: SimulatedNetwork, log: EventLog, report: Callable[[str], None] = lambda text: None,
-                 clock: Callable[[], float] = time.perf_counter):
+                 congestion: CongestionControl, network: SimulatedNetwork, log: EventLog,
+                 report: Callable[[str], None] = lambda text: None, clock: Callable[[], float] = time.perf_counter):
         self._conn = conn
         self._payload = payload
         self._max_msg_size = max_msg_size
         self._window_size = window_size
         self._rwnd = rwnd
         self._timeout = timeout
+        self._congestion = congestion
         self._network = network
         self._log = log
         self._report = report
@@ -69,6 +71,7 @@ class Sender:
         self._timeouts_in_a_row = 0
         self.deadline: float | None = None  # when the timer expires; None while it is stopped
         self.stats = Statistics()
+        self._log_window([WindowChange(0, congestion.window, "start")])
 
     @property
     def is_done(self) -> bool:
@@ -91,7 +94,11 @@ class Sender:
             self._transmit(seq)
 
     def _allowed_in_flight(self) -> int:
-        return max(1, min(self._window_size, self._rwnd))
+        return max(1, min(self._window_limit(), int(self._congestion.window)))
+
+    def _window_limit(self) -> int:
+        """The limits that do not depend on congestion: of the user and of the server."""
+        return min(self._window_size, self._rwnd)
 
     def _transmit(self, seq: int) -> None:
         segment = self._unacknowledged[seq]
@@ -117,13 +124,18 @@ class Sender:
         if ack >= self._next_seq:
             self._log.write("IGNORED", self._conn, reason=f"ACK {ack} for a message that was not sent")
             return
+        rtt_ms = self._measure_rtt(message)
         self._log.write("ACK", self._conn, ack=ack, **{"for": message["for"]}, status=message["status"],
-                        **self._measure_rtt(message))
+                        **({} if rtt_ms is None else {"rtt_ms": round(rtt_ms, 3)}))
+        if rtt_ms is not None:
+            self._congestion.measured_rtt(rtt_ms)
         self._rwnd = message["rwnd"]
 
         advanced = ack >= self._base
         if advanced:
             self._advance_to(ack)
+            if self._base > self._recover_until:  # no growth until everything that was lost is repaired
+                self._log_window(self._congestion.on_ack(self._window_limit()), ack=ack)
         elif ack == self._base - 1 and message["status"] == STATUS_GAP and is_current_size and self._unacknowledged:
             self._duplicate_acks += 1
             if self._duplicate_acks == DUPLICATE_ACKS_FOR_LOSS and self._base > self._recover_until:
@@ -145,6 +157,7 @@ class Sender:
         self.stats.timeouts += 1
         self._log.write("TIMEOUT", self._conn, seq=self._base)
         self._report(f"timeout on message {self._base}, sending it again")
+        self._log_window(self._congestion.on_timeout(), seq=self._base)
         self._start_recovery()
 
     def _advance_to(self, ack: int) -> None:
@@ -163,6 +176,7 @@ class Sender:
         self.stats.fast_retransmits += 1
         self._log.write("FAST_RETRANSMIT", self._conn, seq=self._base, ack=ack)
         self._report(f"{DUPLICATE_ACKS_FOR_LOSS} duplicate ACKs for {ack}, sending message {self._base} again")
+        self._log_window(self._congestion.on_loss(), seq=self._base, ack=ack)
         self._start_recovery()
 
     def _start_recovery(self) -> None:
@@ -188,10 +202,17 @@ class Sender:
         self._recover_until = -1
         self.deadline = None
 
-    def _measure_rtt(self, message: Message) -> dict[str, float]:
-        """RTT of the message that caused this ACK, only if it was sent once (otherwise it is unknown which copy
+    def _measure_rtt(self, message: Message) -> float | None:
+        """RTT in ms of the message that caused this ACK, only if it was sent once (otherwise it is unknown which copy
         was acknowledged)."""
         segment = self._unacknowledged.get(message["for"])
         if segment is None or segment.attempts != 1 or message["status"] not in (STATUS_NEW, STATUS_GAP):
-            return {}
-        return {"rtt_ms": round((self._clock() - segment.first_sent) * 1000, 3)}
+            return None
+        return (self._clock() - segment.first_sent) * 1000
+
+    def _log_window(self, changes: list[WindowChange], **reference: int) -> None:
+        """Writes every change of the congestion window, with the message or the ACK that caused it."""
+        for change in changes:
+            details = {name: round(value, 3) for name, value in change.details.items()}
+            self._log.write("WINDOW", self._conn, old=round(change.old, 3), new=round(change.new, 3), cause=change.cause,
+                            **reference, **details)

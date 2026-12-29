@@ -33,10 +33,11 @@ def test_received_file_is_identical(lab, size, max_size, window):
 
 
 @pytest.mark.parametrize("dynamic", [False, True])
-def test_loss_and_delay(lab, dynamic):
+@pytest.mark.parametrize("cc", ["cubic", "compound"])
+def test_loss_and_delay(lab, dynamic, cc):
     payload = random_bytes(20_000)
     lab.start_server(maximum_msg_size=100, dynamic_message_size=dynamic)
-    stats = lab.send(payload, window_size=16, loss_prob=0.1, delay_ms=15, seed=3)
+    stats = lab.send(payload, window_size=16, loss_prob=0.1, delay_ms=15, seed=3, cc=cc, timeout=0.1)
     assert lab.output.read_bytes() == payload
     assert stats.dropped > 0 and stats.retransmissions > 0
 
@@ -69,7 +70,7 @@ def test_same_seed_loses_the_same_messages(lab):
     lab.start_server(maximum_msg_size=100)
     results = []
     for window in (4, 32):  # a different order and a different timing
-        lab.send(random_bytes(10_000), window_size=window, loss_prob=0.1, seed=9)
+        lab.send(random_bytes(10_000), window_size=window, loss_prob=0.1, seed=9, timeout=0.1)
         results.append({e["seq"] for e in lab.events("client", "DROPPED") if e["attempt"] == 1})
     assert results[0] == results[1] != set()
 
