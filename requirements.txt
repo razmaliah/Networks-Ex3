@@ -1,0 +1,12 @@
+# The server, proxy and client use only the Python standard library.
+
+# Dashboard (Part C)
+streamlit>=1.52
+pandas
+plotly
+python-dotenv
+anthropic
+google-genai
+
+# Tests: python -m pytest tests -q
+pytest>=8.0
