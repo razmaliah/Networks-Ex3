@@ -1,7 +1,10 @@
 """The rules of the sender and the receiver, one by one, without a network and with a clock that the test controls."""
 
+import json
+
 import pytest
 
+from congestion import CongestionControl, Cubic
 from event_log import EventLog
 from messages import ACK, DATA, FIN, Message, decode
 from receiver import MESSAGES_PER_SIZE, Receiver
@@ -87,19 +90,40 @@ class FakeNetwork:
         return sent
 
 
+class FixedWindow(CongestionControl):
+    """No congestion control: only window_size limits the sender, so the other rules can be tested alone."""
+
+    window = 1000.0
+
+    def on_ack(self, limit):
+        return []
+
+    def on_loss(self):
+        return []
+
+    def on_timeout(self):
+        return []
+
+
 class SenderLab:
     TIMEOUT = 5.0
 
-    def __init__(self, tmp_path, payload=bytes(80), size=20, window=4):
+    def __init__(self, tmp_path, payload=bytes(80), size=20, window=4, congestion=FixedWindow):
         self.now = 100.0
         self.network = FakeNetwork()
         self.log = EventLog(tmp_path / "log.jsonl")
-        self.sender = Sender(1, payload, size, window, 64, self.TIMEOUT, self.network, self.log, clock=lambda: self.now)
+        self.sender = Sender(1, payload, size, window, 64, self.TIMEOUT, congestion(lambda: self.now), self.network,
+                             self.log, clock=lambda: self.now)
         self.sender.fill_window()
 
     def ack(self, ack, status="new", cause=0, size=20, size_ver=0):
         self.sender.on_ack(Message(ACK, 1, {"phase": "data", "ack": ack, "for": cause, "status": status,
                                            "max_msg_size": size, "size_ver": size_ver, "rwnd": 64}))
+
+
+    def window_changes(self):
+        records = [json.loads(line) for line in self.log.path.read_text(encoding="utf-8").splitlines()]
+        return [(r["old"], r["new"], r["cause"], r.get("seq"), r.get("ack")) for r in records if r["event"] == "WINDOW"]
 
 
 @pytest.fixture
@@ -198,3 +222,59 @@ def test_gives_up_after_ten_attempts(make_lab):
     with pytest.raises(TransferError, match="message 0"):
         lab.sender.on_timeout()
     assert max(attempt for _seq, attempt in lab.network.take()) == MAX_ATTEMPTS
+
+
+# ---------------------------------------------------------------- sender with congestion control
+
+def test_congestion_window_limits_the_sender(make_lab):
+    lab = make_lab(payload=bytes(2000), window=64, congestion=Cubic)
+    assert lab.network.take() == [(0, 1), (1, 1)]    # the first window: 2
+    lab.ack(0)
+    assert lab.network.take() == [(2, 1), (3, 1)]    # slow start: two leave for each one that arrived
+    lab.ack(1)
+    assert lab.network.take() == [(4, 1), (5, 1)]
+    assert lab.window_changes() == [(0, 2, "start", None, None), (2, 3, "slow_start", None, 0),
+                                    (3, 4, "slow_start", None, 1)]
+
+
+def test_window_size_of_the_user_is_still_a_limit(make_lab):
+    lab = make_lab(payload=bytes(2000), window=3, congestion=Cubic)
+    for ack in range(10):
+        lab.ack(ack)
+    assert lab.network.take()[-1] == (12, 1)         # 10, 11, 12 are on their way
+    assert lab.window_changes()[-1][:2] == (2, 3)
+
+
+def test_loss_shrinks_the_window_once(make_lab):
+    lab = make_lab(payload=bytes(4000), window=64, congestion=Cubic)
+    for ack in range(8):
+        lab.ack(ack)                                 # the window is now 10, and 8 to 17 are on their way
+    lab.network.take()
+    for cause in range(9, 18):
+        lab.ack(7, "gap", cause=cause)
+    assert lab.network.take() == [(8, 2)]
+    assert lab.window_changes()[-1] == (10, 7, "loss", 8, 7)
+    lab.ack(12, cause=8)                             # 13 was lost at the same time: repaired, without another change
+    assert lab.network.take() == [(13, 2), (18, 1), (19, 1)]
+    assert lab.window_changes()[-1] == (10, 7, "loss", 8, 7)
+
+
+def test_timeout_shrinks_the_window_to_one(make_lab):
+    lab = make_lab(payload=bytes(4000), window=64, congestion=Cubic)
+    for ack in range(8):
+        lab.ack(ack)
+    lab.network.take()
+    lab.sender.on_timeout()
+    assert lab.window_changes()[-1] == (10, 1, "timeout", 8, None)
+    assert lab.network.take() == [(8, 2)]
+    lab.ack(16)
+    assert lab.network.take() == [(17, 2)]           # still one at a time
+    lab.ack(17)
+    assert lab.network.take() == [(18, 1), (19, 1)]
+    assert lab.window_changes()[-1] == (1, 2, "slow_start", None, 17)
+
+
+def test_size_change_is_not_a_loss(make_lab):
+    lab = make_lab(payload=bytes(4000), window=64, congestion=Cubic)
+    lab.ack(0, size=10, size_ver=1)
+    assert [change[2] for change in lab.window_changes()] == ["start", "slow_start"]

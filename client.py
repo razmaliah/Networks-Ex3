@@ -19,6 +19,7 @@ from pathlib import Path
 
 import config as configuration
 from config import Config, ConfigError
+from congestion import ALGORITHMS
 from event_log import EventLog, default_log_path
 from messages import (ACK, FIN, FIN_ACK, PHASE_DATA, PHASE_HANDSHAKE, RECEIVE_BUFFER, RST, SIZE, SIZE_REQ, SYN, SYN_ACK,
                       InvalidMessage, Message, decode, encode)
@@ -70,19 +71,21 @@ class Client:
         size = self._request(SIZE_REQ, expected=SIZE)
         dynamic = ", may change during the transfer" if size["dynamic"] else ""
         print(f"maximum message size: {size['max_msg_size']} bytes{dynamic}")
+        print(f"congestion control: {self._settings.cc}")
         return size
 
     def _send_file(self, size: Message) -> Statistics:
         settings = self._settings
         self._log.write("STATE", self._conn, state="transfer", bytes=len(self._payload),
                         max_msg_size=size["max_msg_size"], window_size=settings.window_size, rwnd=size["rwnd"],
-                        timeout=settings.timeout, loss_prob=settings.loss_prob, delay_ms=settings.delay_ms,
-                        seed=settings.seed)
+                        timeout=settings.timeout, cc=settings.cc, loss_prob=settings.loss_prob,
+                        delay_ms=settings.delay_ms, seed=settings.seed)
         network = SimulatedNetwork(self._send_datagram, self._log, settings.loss_prob, settings.delay_ms, settings.seed,
                                    settings.drop)
         try:
             sender = Sender(self._conn, self._payload, size["max_msg_size"], settings.window_size, size["rwnd"],
-                            settings.timeout, network, self._log, report=lambda text: print(f"  {text}"))
+                            settings.timeout, ALGORITHMS[settings.cc](), network, self._log,
+                            report=lambda text: print(f"  {text}"))
             sender.fill_window()
             while not sender.is_done:
                 message = self._receive(sender.deadline)
@@ -173,7 +176,6 @@ def main() -> int:
     try:
         settings = configuration.load(arguments, configuration.CLIENT_KEYS)
         log = EventLog(arguments.log or default_log_path("client"))
-        print(f"note: congestion control ({settings.cc}) is not implemented yet, only window_size limits the client")
         Client(settings, (arguments.host, arguments.port), log).run()
         return 0
     except (ConfigError, TransferError) as error:
