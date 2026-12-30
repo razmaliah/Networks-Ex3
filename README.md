@@ -11,7 +11,8 @@ client (sends a file)  --UDP-->  server (rebuilds it and checks that it is ident
 
 ## Requirements
 
-Python 3.10 or newer. The client and the server need no extra packages. The tests need `pytest`: `pip install pytest`.
+Python 3.10 or newer. The client and the server need no extra packages. The dashboard and the tests do: `pip install -r requirements.txt`
+(`run_dashboard` installs them by itself).
 
 ## Running
 
@@ -67,6 +68,25 @@ Every change of the window is written to the log of the client, with its cause.
 | `server.py` | `--maximum-msg-size` (400), `--dynamic-message-size` (False), `--output` (received/output.txt) |
 | `client.py` | `--message` or `--text`, `--window-size` (4), `--cc` (cubic), `--loss-prob` (0.02), `--delay-ms` (50), `--seed` (1), `--drop` |
 
+## Dashboard (version 3)
+
+Double-click `run_dashboard.bat` (Windows) or run `./run_dashboard.sh` (macOS / Linux). It opens at http://localhost:8502.
+
+1. Record a transfer in Wireshark: interface *Adapter for loopback traffic capture*, filter `udp.port == 5557`. Save it as `pcapng`.
+2. Upload the capture, and open the tab **העברה אמינה** (reliable transfer).
+3. Upload there also the log of the client from the same run (`logs/client-...jsonl`).
+
+The tab shows:
+
+* **Automatic checks**, each with PASS, WARNING or FAIL, an explanation, and the frame or the log record that caused a failure. Three are required by
+  the assignment (sequence numbers, window, retransmission after a timeout), and five are ours (course of the transfer, ACKs, message size, congestion
+  window, agreement between the log and the capture). Without the log, what cannot be known from the network alone is a WARNING.
+* **The exchange**, message by message: time, frame, type, seq, ACK, size, and marks such as `Retransmission`, `Duplicate ACK` and `Gap`. Events that have no
+  frame (a dropped message, a timeout) come from the log, with a reference to the frame that followed.
+* **The congestion window over time**, and a comparison with the log of another run, for CUBIC against Compound.
+
+The log and the capture are connected by `conn`, `size_ver`, `seq` and `attempt`, and not only by time. The other tabs are those of version 2, from assignment 2.
+
 ## Files
 
 | File | What it is |
@@ -81,7 +101,11 @@ Every change of the window is written to the log of the client, with its cause.
 | `config.py` | Input file, command line and interactive input |
 | `event_log.py` | The log of each run |
 | `input_example.txt`, `input.txt` | Example input file, and the file it sends |
-| `tests/` | Rules, congestion control, input, message format, and whole transfers over real sockets |
+| `dashboard/transfer.py` | Dashboard: rebuilds a transfer from the capture and the log |
+| `dashboard/checks.py` | Dashboard: the automatic checks |
+| `dashboard/transfer_view.py` | Dashboard: the tab that shows them |
+| `dashboard/` (the rest) | Version 2 of the dashboard, from assignment 2 |
+| `tests/` | Rules, congestion control, dashboard, input, message format, and whole transfers over real sockets |
 
 ## Tests
 

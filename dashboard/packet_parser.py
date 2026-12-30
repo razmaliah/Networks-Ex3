@@ -5,7 +5,8 @@ from __future__ import annotations
 import ipaddress
 import struct
 
-from app_protocols import is_tls_record, parse_client_hello_sni, parse_dns, tls_handshake_name
+from app_protocols import (is_tls_record, parse_client_hello_sni, parse_dns, parse_transfer_message,
+                           tls_handshake_name)
 from models import Packet
 from pcap_reader import RawFrame
 
@@ -176,6 +177,13 @@ def _decode_udp(data: bytes, packet: Packet) -> None:
     packet.payload = data[8:udp_len] if udp_len >= 8 else data[8:]
     packet.protocol = "UDP"
     packet.info = f"{packet.src_port} → {packet.dst_port} Len={len(packet.payload)}"
+
+    message = parse_transfer_message(packet.payload)
+    if message is not None:
+        fields = ("seq", "len", "attempt", "ack", "for", "status", "max_msg_size")
+        packet.protocol = "EX3"
+        packet.info = " ".join([message.type] + [f"{name}={message.fields[name]}" for name in fields if name in message.fields])
+        return
 
     for port in (packet.src_port, packet.dst_port):
         if port in DNS_PORTS:

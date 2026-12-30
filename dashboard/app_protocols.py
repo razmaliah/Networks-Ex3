@@ -1,13 +1,29 @@
-"""Light decoders for application-layer data that stays readable: DNS messages and the TLS Client Hello (SNI)."""
+"""Light decoders for application-layer data that stays readable: DNS messages, the TLS Client Hello (SNI), and the
+transfer protocol of assignment 3."""
 
 from __future__ import annotations
 
 import struct
+import sys
+from pathlib import Path
 from typing import Optional
 
 from models import DnsInfo
 
+sys.path.append(str(Path(__file__).resolve().parents[1]))  # the format of the messages is shared with the client and the server
+from messages import InvalidMessage, Message, decode  # noqa: E402
+
 DNS_TYPES = {1: "A", 2: "NS", 5: "CNAME", 6: "SOA", 12: "PTR", 15: "MX", 16: "TXT", 28: "AAAA", 33: "SRV", 64: "SVCB", 65: "HTTPS"}
+
+
+def parse_transfer_message(payload: bytes) -> Optional[Message]:
+    """Decodes a message of our UDP protocol (protocol.md); returns None if the payload is something else."""
+    if not payload.startswith(b"{"):
+        return None
+    try:
+        return decode(payload)
+    except InvalidMessage:
+        return None
 
 
 def parse_dns(data: bytes) -> Optional[DnsInfo]:

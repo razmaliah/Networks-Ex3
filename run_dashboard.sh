@@ -3,7 +3,7 @@
 # when requirements.txt changes, starts Streamlit and opens the browser.
 set -e
 cd "$(dirname "$0")"
-PORT=8501
+PORT=8502
 URL="http://localhost:$PORT"
 
 if [ ! -x .venv/bin/python ]; then

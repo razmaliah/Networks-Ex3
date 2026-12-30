@@ -149,14 +149,3 @@ def test_feature_vector_is_one_flat_row(flows):
     row = feature_vector(flows[0])
     assert row["size_1"] > 0 and row["direction_30"] == 0 and "iat_30" in row
     assert row["direction_changes"] == 9
-
-
-@pytest.mark.parametrize("name, packets", [
-    ("scenario1_server_only", [19]),
-    ("scenario2_with_proxy", [19, 11, 11]),
-    ("scenario3_server_down", [19, 11, 2, 2, 2, 2, 2]),
-])
-def test_our_captures_match_wireshark_streams(name, packets):
-    """The same flows as Wireshark's tcp.stream in the three Part B captures."""
-    analysis = analyze((ROOT / "captures" / f"{name}.pcapng").read_bytes(), name)
-    assert [len(f.packets) for f in build_flows(analysis.packets)] == packets

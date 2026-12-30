@@ -8,7 +8,7 @@ cd /d "%~dp0"
 title PCAP Dashboard
 
 set "VENV_PY=.venv\Scripts\python.exe"
-set "PORT=8501"
+set "PORT=8502"
 
 if exist "%VENV_PY%" goto install
 

@@ -19,6 +19,7 @@ from analysis import (analyze, http_statistics, ip_stats, packets_per_second, pr
 from flows import CLIENT_TO_SERVER, FEATURE_WINDOW, Flow, basic_features, build_flows, extra_features, feature_vector
 from models import CaptureAnalysis, Packet
 from pcap_reader import CaptureFormatError
+from transfer_view import render_transfer
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
@@ -646,8 +647,8 @@ def main() -> None:
         st.warning("הקובץ לא מכיל חבילות.")
         return
 
-    summary_tab, packets_tab, http_tab, flows_tab, ai_tab = st.tabs(
-        ["סיכום", "חבילות", "טרנזקציות HTTP", "Flows ופיצ'רים", "שאלה ל-AI"])
+    summary_tab, packets_tab, http_tab, flows_tab, transfer_tab, ai_tab = st.tabs(
+        ["סיכום", "חבילות", "טרנזקציות HTTP", "Flows ופיצ'רים", "העברה אמינה", "שאלה ל-AI"])
     with summary_tab:
         render_summary(analysis)
     with packets_tab:
@@ -656,6 +657,8 @@ def main() -> None:
         render_transactions(analysis)
     with flows_tab:
         render_flows(analysis)
+    with transfer_tab:
+        render_transfer(analysis)
     with ai_tab:
         render_ai(analysis)
     force_left_to_right_widgets()
