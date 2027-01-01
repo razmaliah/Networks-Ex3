@@ -1,0 +1,12 @@
+# The server and the client use only the Python standard library.
+
+# Dashboard
+streamlit>=1.52,<1.69  # later versions may remove st.components.v1.html, which app.py uses
+pandas
+plotly
+python-dotenv
+anthropic
+google-genai
+
+# Tests: python -m pytest tests -q
+pytest>=8.0
